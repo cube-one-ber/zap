@@ -8,10 +8,12 @@ use crate::errors::{self, Kind, Result};
 use crate::libalpm::Reason as PkgReason;
 use crate::ui::{self, Cell, Column, NoteKind, Table, Tone};
 use crate::{signals, util};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::sync::Mutex;
 
 // The request crosses the privilege boundary as JSON. Its shape is a
@@ -73,9 +75,8 @@ impl Request {
 }
 
 const WORKER_PATH: &str = "/usr/bin/zap";
-/// The request travels as one argument, and Linux caps a single argument at
-/// 128 KiB (MAX_ARG_STRLEN). This bound, not a target count, limits a request.
-pub const REQUEST_LIMIT: usize = 96 * 1024;
+/// Leave room for base64 expansion and the NUL within Linux's 128 KiB argument limit.
+pub const REQUEST_LIMIT: usize = 96 * 1024 - 1;
 const ARCHIVE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const SOURCE_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -195,7 +196,8 @@ fn elevated_args(tool: Elevator, json: &str, styled: bool, terminal: bool) -> Ve
         }
         Elevator::Sudo => args.push(elevator_path(Elevator::Sudo).into()),
     }
-    args.extend(["--", WORKER_PATH, "__transaction", json].map(String::from));
+    args.extend(["--", WORKER_PATH, "__transaction"].map(String::from));
+    args.push(URL_SAFE_NO_PAD.encode(json));
     args
 }
 
@@ -307,16 +309,30 @@ const SIGNATURE_LIMIT: u64 = 64 * 1024;
 
 /// The root side of `escalate`: validate the request again, stage its
 /// archives, resolve one transaction, show it and commit it once confirmed.
-pub fn worker(bytes: &str) -> Result<()> {
+pub fn worker(argument: &str) -> Result<()> {
     if unsafe { libc::geteuid() != 0 || libc::getuid() != 0 } {
         return errors::fail(Kind::RootWorkerRequired);
     }
-    if bytes.len() > REQUEST_LIMIT {
+    // Older Zap clients can still be active while the installed worker is
+    // upgraded. Normalize their JSON argument before any hook can read argv.
+    // snap-pac uses its parent's command line in the snapshot description.
+    if argument.trim_start().starts_with('{') {
+        if argument.len() > REQUEST_LIMIT {
+            return errors::fail(Kind::TransactionTooLarge);
+        }
+        let error = std::process::Command::new("/proc/self/exe")
+            .arg0(WORKER_PATH)
+            .args(["__transaction", &URL_SAFE_NO_PAD.encode(argument)])
+            .exec();
+        return Err(error.into());
+    }
+    if argument.len() > (REQUEST_LIMIT * 4).div_ceil(3) {
         return errors::fail(Kind::TransactionTooLarge);
     }
+    let bytes = URL_SAFE_NO_PAD.decode(argument).map_err(|_| Kind::InvalidTransactionRequest)?;
     // Unknown fields are refused: a request this worker does not fully
     // understand is never partially applied.
-    let request: Request = serde_json::from_str(bytes).map_err(|_| Kind::InvalidTransactionRequest)?;
+    let request: Request = serde_json::from_slice(&bytes).map_err(|_| Kind::InvalidTransactionRequest)?;
     ui::set_unattended(request.noconfirm);
     if !request.noconfirm && unsafe { libc::isatty(0) } == 0 {
         return errors::fail(Kind::InteractiveTerminalRequired);
@@ -773,17 +789,18 @@ mod tests {
     #[test]
     fn each_elevation_tool_runs_the_fixed_worker_and_only_run0_carries_the_color_preference() {
         let json = "{\"operation\":\"upgrade\"}";
+        let encoded = "eyJvcGVyYXRpb24iOiJ1cGdyYWRlIn0";
         assert_eq!(
-            format!("/usr/bin/run0 --pty --background= --chdir=/ --setenv=NO_COLOR=1 -- /usr/bin/zap __transaction {json}"),
+            format!("/usr/bin/run0 --pty --background= --chdir=/ --setenv=NO_COLOR=1 -- /usr/bin/zap __transaction {encoded}"),
             elevated_args(Elevator::Run0, json, false, true).join(" ")
         );
         assert!(!elevated_args(Elevator::Run0, json, true, true).join(" ").contains("NO_COLOR"));
         // Unattended, with no terminal: run0 pipes, and polkit's desktop agent authenticates.
         assert_eq!(
-            format!("/usr/bin/run0 --pipe --background= --chdir=/ -- /usr/bin/zap __transaction {json}"),
+            format!("/usr/bin/run0 --pipe --background= --chdir=/ -- /usr/bin/zap __transaction {encoded}"),
             elevated_args(Elevator::Run0, json, true, false).join(" ")
         );
-        assert_eq!(format!("/usr/bin/sudo -- /usr/bin/zap __transaction {json}"), elevated_args(Elevator::Sudo, json, false, true).join(" "));
+        assert_eq!(format!("/usr/bin/sudo -- /usr/bin/zap __transaction {encoded}"), elevated_args(Elevator::Sudo, json, false, true).join(" "));
         // An explicit choice wins over the environment and the system.
         set_elevator(Some(Elevator::Sudo));
         let chosen = elevator();

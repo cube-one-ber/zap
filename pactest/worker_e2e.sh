@@ -43,9 +43,10 @@ EOF
 mount --bind "$T/pacman.conf" /etc/pacman.conf
 
 step() {
-  local answer=$1 json=$2
+  local answer=$1 json=$2 request
+  request=$(printf '%s' "$json" | base64 -w0 | tr '/+' '_-' | tr -d '=')
   echo "=== $json (answer: $answer)"
-  printf '%s\n' "$answer" | script -qec "$zap __transaction '$json'" /dev/null | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g; s/\r//g' | tail -25 || true
+  printf '%s\n' "$answer" | script -qec "$zap __transaction '$request'" /dev/null | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g; s/\r//g' | tail -25 || true
 }
 tz=$(newest tzdata)
 tzsum=$(sha256sum "$tz" | cut -d' ' -f1)
