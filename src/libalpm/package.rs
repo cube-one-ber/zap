@@ -29,6 +29,8 @@ pub struct Info {
     pub packager: String,
     pub builddate: i64,
     pub installdate: i64,
+    /// Optional repository provenance recorded by CachyOS pacman.
+    pub installed_db: String,
     pub reason: Reason,
     pub validation: u32,
     /// Compressed (download) size.
@@ -269,6 +271,7 @@ pub(crate) fn parse_desc(info: &mut Info, bytes: &[u8], name: &str, version: &st
             "%PACKAGER%" => info.packager = next!(),
             "%BUILDDATE%" => info.builddate = parsedate(&next!()),
             "%INSTALLDATE%" if local => info.installdate = parsedate(&next!()),
+            "%INSTALLED_DB%" if local => info.installed_db = next!(),
             "%REASON%" if local => info.reason = reason_of(name, &next!()),
             "%SIZE%" if local => info.isize = strtoofft(&next!()),
             "%CSIZE%" if !local => info.size = strtoofft(&next!()),

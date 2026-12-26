@@ -427,6 +427,7 @@ fn package_details(db: &Alpm, p: &Pkg, local: bool) {
     ui::field("Built", &ui::dated(info.builddate));
     if local {
         ui::field("Installed", &ui::dated(info.installdate));
+        ui::field_optional("Installed from", &info.installed_db);
         ui::field("Reason", alpm::reason(p));
     } else {
         ui::field("Download size", &ui::size(info.size));

@@ -2,7 +2,7 @@
 
 # zap
 
-A terminal AUR helper written in **Rust**. zap carries its own package engine, a port of the part of **libalpm** it uses (pacman 7.1.0): it reads the package databases and resolves, downloads, verifies and commits native ALPM transactions itself, with the same on-disk formats, locking and log as pacman. Privilege escalation uses **systemd run0 and polkit**, or **sudo**. Package queries and transactions do not link libalpm or parse pacman output.
+A terminal AUR helper written in **Rust**. zap carries its own package engine, a port of the part of **libalpm** it uses (pacman 7.1.0): it reads the package databases and resolves, downloads, verifies and commits native ALPM transactions itself, with the same on-disk formats, locking and log as pacman. Privilege escalation uses **systemd run0 and polkit**, or **sudo**. zap uses `pacman-conf` to resolve `Architecture = auto` according to the installed pacman's architecture policy, including CachyOS CPU levels.
 
 ## Build
 

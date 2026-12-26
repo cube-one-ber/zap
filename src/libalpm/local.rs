@@ -28,6 +28,9 @@ pub fn desc_text(name: &str, version: &str, info: &Info) -> String {
     if !info.arch.is_empty() {
         field("ARCH", &info.arch);
     }
+    if !info.installed_db.is_empty() {
+        field("INSTALLED_DB", &info.installed_db);
+    }
     if info.builddate != 0 {
         field("BUILDDATE", &info.builddate);
     }
@@ -191,5 +194,31 @@ impl Handle {
     pub(crate) fn local_cache_add(&mut self, name: &str, version: &str) {
         let dir = std::path::PathBuf::from(format!("{}{}-{}", self.local.path.display(), name, version));
         self.local.cache_replace(Arc::new(Pkg::new(name.into(), version.into(), Origin::Local { dir })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{self, TempDir};
+
+    #[test]
+    fn change_install_reason_preserves_cachyos_repository_metadata() {
+        let root = TempDir::new();
+        testing::installed_fixture(root.path(), "fixture", "");
+        let desc = root.path().join("db/local/fixture-1.0-1/desc");
+        let mut text = std::fs::read_to_string(&desc).unwrap();
+        text.push_str("%INSTALLED_DB%\ncachyos-extra-v3\n\n");
+        std::fs::write(&desc, text).unwrap();
+        let mut h = testing::alpm(root.path()).h;
+        let pkg = h.local.get("fixture").unwrap().clone();
+
+        assert_eq!("cachyos-extra-v3", pkg.info().installed_db);
+        h.pkg_set_reason(&pkg, Reason::Explicit).unwrap();
+
+        let reloaded = testing::alpm(root.path()).h;
+        let info = reloaded.local.get("fixture").unwrap().info();
+        assert_eq!(Reason::Explicit, info.reason);
+        assert_eq!("cachyos-extra-v3", info.installed_db);
     }
 }

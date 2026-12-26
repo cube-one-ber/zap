@@ -103,6 +103,7 @@ kinds! {
     InvalidRepositoryUsage => ("pacman.conf has an unknown Usage value", "", false, false),
     ConfigurationIncludeCycle => ("pacman.conf Include files are nested too deeply", "", false, false),
     ConfigurationIncludeFailed => ("A pacman.conf Include matched no readable file", "", false, false),
+    ArchitectureDetectionFailed => ("Could not resolve Architecture = auto", "Check the output of pacman-conf Architecture.", false, false),
     RepositoryRegistrationFailed => ("libalpm could not register a repository", "", false, false),
     AlpmInitializationFailed => ("libalpm could not open the package database", "", false, false),
     AlpmOperationFailed => ("libalpm could not complete the operation", "See the diagnostic above. Never remove an active database lock.", false, false),
