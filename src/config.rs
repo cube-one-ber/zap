@@ -86,23 +86,19 @@ fn words(value: &str) -> impl Iterator<Item = &str> {
 
 impl Config {
     pub fn load() -> Result<Config> {
+        Self::load_from("/etc/pacman.conf")
+    }
+
+    fn load_from(path: &str) -> Result<Config> {
         let mut cfg = Config::default();
-        unsafe {
-            let mut uts: libc::utsname = std::mem::zeroed();
-            if libc::uname(&mut uts) == 0 {
-                cfg.arch = std::ffi::CStr::from_ptr(uts.machine.as_ptr()).to_string_lossy().into_owned();
-            }
-        }
-        cfg.read("/etc/pacman.conf", 0)?;
+        cfg.read(path, 0)?;
+        cfg.resolve_architectures(path)?;
         // DBPath and LogFile follow RootDir unless set explicitly.
         if !cfg.db_explicit {
             cfg.db = join(&cfg.root, "var/lib/pacman/");
         }
         if !cfg.log_explicit {
             cfg.log = join(&cfg.root, "var/log/pacman.log");
-        }
-        if cfg.architectures.is_empty() {
-            cfg.architectures.push(cfg.arch.clone());
         }
         if cfg.parallel == 0 || cfg.parallel > 128 {
             return errors::fail(Kind::InvalidParallelDownloads);
@@ -116,6 +112,29 @@ impl Config {
             cfg.caches.push("/var/cache/pacman/pkg/".into());
         }
         Ok(cfg)
+    }
+
+    fn resolve_architectures(&mut self, path: &str) -> Result<()> {
+        if self.architectures.iter().any(|arch| arch == "auto") {
+            // Pacman expands auto according to the host distro's CPU policy.
+            let args = ["/usr/bin/pacman-conf", "--config", path, "Architecture"];
+            let output = util::capture(&args, None, 4 * 1024 * 1024)
+                .map_err(|e| errors::with(Kind::ArchitectureDetectionFailed, e.to_string()))?;
+            let architectures: Vec<String> = String::from_utf8_lossy(&output).split_whitespace().map(String::from).collect();
+            if architectures.is_empty() || architectures.iter().any(|arch| arch == "auto") {
+                return errors::fail(Kind::ArchitectureDetectionFailed);
+            }
+            self.architectures = architectures;
+        }
+        if self.architectures.is_empty() {
+            let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+            if unsafe { libc::uname(&mut uts) } == 0 {
+                self.arch = unsafe { std::ffi::CStr::from_ptr(uts.machine.as_ptr()) }.to_string_lossy().into_owned();
+            }
+            self.architectures.push(self.arch.clone());
+        }
+        self.arch = self.architectures[0].clone();
+        Ok(())
     }
 
     fn read(&mut self, path: &str, depth: usize) -> Result<()> {
@@ -216,15 +235,7 @@ impl Config {
             "HoldPkg" => list(&mut self.hold),
             "NoUpgrade" => list(&mut self.no_upgrade),
             "NoExtract" => list(&mut self.no_extract),
-            "Architecture" => {
-                for word in words(value) {
-                    let arch = if word == "auto" { self.arch.clone() } else { word.to_string() };
-                    self.architectures.push(arch);
-                }
-                if let Some(first) = self.architectures.first() {
-                    self.arch = first.clone();
-                }
-            }
+            "Architecture" => list(&mut self.architectures),
             "DownloadUser" => self.sandbox_user = Some(value.into()),
             "DisableSandbox" => {
                 self.disable_sandbox_filesystem = true;
@@ -316,7 +327,7 @@ pub fn usage(tokens: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::libalpm::*;
+    use crate::libalpm::{SIG_DATABASE_OPTIONAL, SIG_PACKAGE, SIG_PACKAGE_OPTIONAL};
 
     #[test]
     fn signature_policy_preserves_independent_database_and_package_requirements() {
@@ -347,15 +358,31 @@ mod tests {
         let dir = temp();
         std::fs::write(dir.join("mirrors"), "Server = https://mirror.example/$repo/os/$arch\n").unwrap();
         std::fs::write(dir.join("pacman.conf"), "[options]\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Required\nArchitecture = x86_64 aarch64\nIgnorePkg = protected*\n[priority]\nInclude = mirrors\n[extra]\nServer = https://other.example/$repo/os/$arch\n").unwrap();
-        let mut cfg = Config::default();
-        cfg.read(dir.join("pacman.conf").to_str().unwrap(), 0).unwrap();
+        let cfg = Config::load_from(dir.join("pacman.conf").to_str().unwrap()).unwrap();
         assert_eq!(2, cfg.repos.len());
         assert_eq!("priority", cfg.repos[0].name);
         assert_eq!("https://mirror.example/$repo/os/$arch", cfg.repos[0].servers[0]);
         assert_eq!(Some("Required"), cfg.local_signature.as_deref());
-        assert_eq!(2, cfg.architectures.len());
+        assert_eq!(["x86_64", "aarch64"], cfg.architectures.as_slice());
+        assert_eq!("x86_64", cfg.arch);
         assert_eq!("protected*", cfg.ignore[0]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_uses_pacman_architectures_in_configuration_order() {
+        let dir = crate::testing::TempDir::new();
+        let conf = dir.path().join("pacman.conf");
+        let path = conf.to_str().unwrap();
+        std::fs::write(&conf, "[options]\nArchitecture = auto\n").unwrap();
+        let native = util::capture(&["/usr/bin/pacman-conf", "--config", path, "Architecture"], None, 4096).unwrap();
+        let native = std::str::from_utf8(&native).unwrap();
+        std::fs::write(&conf, "[options]\nArchitecture = custom-first auto\nArchitecture = custom-last\n").unwrap();
+
+        let cfg = Config::load_from(path).unwrap();
+        let expected: Vec<_> = std::iter::once("custom-first").chain(native.split_whitespace()).chain(["custom-last"]).collect();
+        assert_eq!(expected, cfg.architectures);
+        assert_eq!("custom-first", cfg.arch);
     }
 
     #[test]
