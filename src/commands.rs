@@ -190,7 +190,7 @@ fn check_names(o: &Options) -> Result<()> {
     Ok(())
 }
 
-/// The root transaction worker, started by `escalate` as `zap __transaction <json>`.
+/// The root transaction worker, started by `escalate` with an encoded request.
 pub fn worker(request: &str) -> Result<()> {
     tx::worker(request)
 }
